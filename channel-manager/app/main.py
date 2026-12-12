@@ -6,8 +6,9 @@ from datetime import date, timedelta
 import secrets
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse
 from fastapi.security import APIKeyHeader
+from pathlib import Path
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -64,7 +65,7 @@ def _get(db: Session, model, id_: int):
 
 @app.get("/", include_in_schema=False)
 def home():
-    return RedirectResponse("/docs")
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 # ---- Hotelet, dhomat, kanalet ----
@@ -118,6 +119,12 @@ def patch_channel(cid: int, body: s.ChannelPatch, db: Session = Depends(get_db))
             svc.enqueue_sync(db, mp.room_type_id, today, today + timedelta(days=365))
     db.commit()
     return ch
+
+
+@app.get("/channels/{cid}/mappings")
+def list_mappings(cid: int, db: Session = Depends(get_db)):
+    rows = db.scalars(select(m.ChannelRoomMap).where(m.ChannelRoomMap.channel_id == cid))
+    return [{"room_type_id": r.room_type_id, "external_room_id": r.external_room_id} for r in rows]
 
 
 @app.post("/channels/{cid}/mappings")

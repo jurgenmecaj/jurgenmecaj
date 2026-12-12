@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="sq">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Channel Manager</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1c2230;--mute:#6b7385;--line:#e3e6ec;--brand:#1d4ed8;--ok:#047857;--warn:#b45309;--bad:#b91c1c;--okbg:#d1fae5;--badbg:#fee2e2;--warnbg:#fef3c7}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:#fff;border-bottom:1px solid var(--line);padding:10px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:17px;margin:0 8px 0 0}
+nav{display:flex;gap:4px;padding:0 20px;background:#fff;border-bottom:1px solid var(--line);overflow-x:auto}
+nav button{border:0;background:none;padding:11px 14px;font:inherit;color:var(--mute);cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}
+nav button.on{color:var(--brand);border-color:var(--brand);font-weight:600}
+main{padding:20px;max-width:1200px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.card h2{font-size:15px;margin:0 0 12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mute);gap:3px}
+input,select,button.btn{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink)}
+button.btn{cursor:pointer;background:var(--brand);color:#fff;border-color:var(--brand)}
+button.btn.sec{background:#fff;color:var(--ink);border-color:var(--line)}
+button.btn.bad{background:#fff;color:var(--bad);border-color:#f3c0c0}
+button.btn.sm{padding:3px 8px;font-size:12px}
+table{border-collapse:collapse;width:100%}
+th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{font-size:12px;color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto}
+.cal td,.cal th{text-align:center;padding:4px;min-width:62px}
+.cal td.room,.cal th.room{text-align:left;position:sticky;left:0;background:#fff;min-width:140px}
+.cell{border-radius:6px;padding:4px 2px;cursor:pointer;border:1px solid transparent;line-height:1.25}
+.cell:hover{border-color:var(--brand)}
+.cell b{display:block;font-size:14px}.cell small{color:var(--mute)}
+.c-ok{background:var(--okbg)}.c-low{background:var(--warnbg)}.c-zero,.c-closed{background:var(--badbg)}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:#eef0f4;color:var(--mute)}
+.tag.ok{background:var(--okbg);color:var(--ok)}.tag.bad{background:var(--badbg);color:var(--bad)}.tag.warn{background:var(--warnbg);color:var(--warn)}
+.empty{color:var(--mute);padding:14px 0}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1c2230;color:#fff;padding:9px 16px;border-radius:8px;display:none;z-index:50;max-width:90vw}
+#toast.err{background:var(--bad)}
+.modal{position:fixed;inset:0;background:rgba(20,24,34,.45);display:none;align-items:center;justify-content:center;z-index:40}
+.modal .box{background:#fff;border-radius:12px;padding:18px;width:min(420px,92vw)}
+.modal h3{margin:0 0 12px;font-size:15px}
+.legend{display:flex;gap:12px;font-size:12px;color:var(--mute);margin-bottom:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🏨 Channel Manager</h1>
+  <label>Hoteli<select id="prop"></select></label>
+  <button class="btn sec sm" id="newProp">+ Hotel i ri</button>
+  <span style="flex:1"></span>
+  <button class="btn sec sm" id="keyBtn">🔑 Çelësi API</button>
+</header>
+<nav id="tabs"></nav>
+<main id="view"></main>
+<div id="toast"></div>
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const iso = d => d.toISOString().slice(0, 10);
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+const today = () => { const d = new Date(); return iso(new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))); };
+
+const S = { key: localStorage.getItem('cm_key') || '', props: [], pid: null, rooms: [], channels: [], tab: 'cal', start: today(), days: 21 };
+
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = err ? 'err' : ''; t.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', err ? 5000 : 2500);
+}
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-API-Key': S.key }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { askKey('Çelësi mungon ose është gabim.'); throw new Error('401'); }
+  const data = await r.json().catch(() => null);
+  if (!r.ok) {
+    const d = data && data.detail;
+    throw new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.loc.slice(1).join('.') + ': ' + x.msg).join('; ') : 'Gabim ' + r.status);
+  }
+  return data;
+}
+const act = async (fn, ok) => { try { await fn(); if (ok) toast(ok); } catch (e) { if (e.message !== '401') toast(e.message, true); } };
+
+function modal(html) { $('#modalBox').innerHTML = html; $('#modal').style.display = 'flex'; }
+function closeModal() { $('#modal').style.display = 'none'; }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+
+function askKey(msg) {
+  modal(`<h3>Çelësi API</h3><p style="color:var(--mute);margin-top:0">${esc(msg || 'Fute çelësin nga Render → Environment → CM_API_KEY.')}</p>
+    <form id="kf" class="row"><label style="flex:1">Çelësi<input id="kv" type="password" value="${esc(S.key)}" autofocus></label><button class="btn">Ruaj</button></form>`);
+  $('#kf').onsubmit = e => { e.preventDefault(); S.key = $('#kv').value.trim(); localStorage.setItem('cm_key', S.key); closeModal(); boot(); };
+}
+$('#keyBtn').onclick = () => askKey();
+
+const TABS = [['cal', 'Kalendari'], ['res', 'Rezervime'], ['rooms', 'Dhomat'], ['chan', 'Kanalet'], ['sync', 'Sinkronizim']];
+function drawTabs() {
+  $('#tabs').innerHTML = TABS.map(([k, n]) => `<button data-k="${k}" class="${S.tab === k ? 'on' : ''}">${n}</button>`).join('');
+  $('#tabs').onclick = e => { const k = e.target.dataset.k; if (k) { S.tab = k; drawTabs(); render(); } };
+}
+
+async function boot() {
+  await act(async () => {
+    S.props = await api('GET', '/properties');
+    if (!S.props.find(p => p.id === S.pid)) S.pid = S.props[0]?.id ?? null;
+    $('#prop').innerHTML = S.props.map(p => `<option value="${p.id}" ${p.id === S.pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+    await loadProp();
+  });
+  drawTabs();
+  render();
+}
+async function loadProp() {
+  if (!S.pid) { S.rooms = []; S.channels = []; return; }
+  [S.rooms, S.channels] = await Promise.all([api('GET', `/properties/${S.pid}/room-types`), api('GET', `/properties/${S.pid}/channels`)]);
+}
+$('#prop').onchange = e => act(async () => { S.pid = +e.target.value; await loadProp(); render(); });
+$('#newProp').onclick = () => {
+  modal(`<h3>Hotel i ri</h3><form id="f" class="row"><label style="flex:1">Emri<input name="name" required autofocus></label><label>Monedha<input name="currency" value="EUR" size="4" maxlength="3"></label><button class="btn">Krijo</button></form>`);
+  $('#f').onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); act(async () => { const p = await api('POST', '/properties', { name: f.get('name'), currency: f.get('currency') }); S.pid = p.id; closeModal(); await boot(); }, 'Hoteli u krijua'); };
+};
+
+function render() {
+  const v = $('#view');
+  if (!S.key) return askKey();
+  if (!S.pid) { v.innerHTML = '<div class="card"><div class="empty">Nuk ka asnjë hotel. Shtyp «+ Hotel i ri» lart.</div></div>'; return; }
+  ({ cal: viewCal, res: viewRes, rooms: viewRooms, chan: viewChan, sync: viewSync })[S.tab](v);
+}
+
+/* ---------- Kalendari ---------- */
+async function viewCal(v) {
+  if (!S.rooms.length) { v.innerHTML = '<div class="card"><div class="empty">Shto fillimisht një lloj dhome te «Dhomat».</div></div>'; return; }
+  v.innerHTML = '<div class="card">Duke ngarkuar…</div>';
+  const cals = await Promise.all(S.rooms.map(r => api('GET', `/room-types/${r.id}/calendar?date_from=${S.start}&days=${S.days}`)));
+  const dates = cals[0].map(d => d.day);
+  const dn = ['Di', 'Hë', 'Ma', 'Më', 'En', 'Pr', 'Sh'];
+  v.innerHTML = `<div class="card"><div class="row" style="margin-bottom:10px">
+      <button class="btn sec" id="prev">◀</button>
+      <label>Nga data<input type="date" id="st" value="${S.start}"></label>
+      <button class="btn sec" id="next">▶</button>
+      <label>Ditë<select id="nd">${[14, 21, 31, 60].map(n => `<option ${n === S.days ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    </div>
+    <div class="legend"><span><i style="background:var(--okbg)"></i>Ka vend</span><span><i style="background:var(--warnbg)"></i>1 e fundit</span><span><i style="background:var(--badbg)"></i>Plot / mbyllur</span><span>Kliko një ditë për çmim, mbyllje, min. netë</span></div>
+    <div class="scroll"><table class="cal"><thead><tr><th class="room">Dhoma</th>${dates.map(d => { const dt = new Date(d + 'T00:00:00Z'); return `<th>${dn[dt.getUTCDay()]}<br>${d.slice(8)}/${d.slice(5, 7)}</th>`; }).join('')}</tr></thead><tbody>
+    ${S.rooms.map((r, i) => `<tr><td class="room"><b>${esc(r.name)}</b><br><small style="color:var(--mute)">${r.total_units} njësi</small></td>${cals[i].map(c => {
+      const cls = c.closed ? 'c-closed' : c.available === 0 ? 'c-zero' : c.available === 1 ? 'c-low' : 'c-ok';
+      return `<td><div class="cell ${cls}" data-r="${r.id}" data-d="${c.day}" data-rate="${c.rate}" data-closed="${c.closed}" data-ms="${c.min_stay}"><b>${c.closed ? '✕' : c.available}</b><small>${c.rate}${c.min_stay > 1 ? ' · ' + c.min_stay + 'n' : ''}</small></div></td>`;
+    }).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+  $('#st').onchange = e => { S.start = e.target.value || today(); render(); };
+  $('#prev').onclick = () => { S.start = addDays(S.start, -7); render(); };
+  $('#next').onclick = () => { S.start = addDays(S.start, 7); render(); };
+  $('#nd').onchange = e => { S.days = +e.target.value; render(); };
+  v.querySelector('table').onclick = e => {
+    const c = e.target.closest('.cell'); if (!c) return;
+    const room = S.rooms.find(r => r.id == c.dataset.r), d = c.dataset.d;
+    modal(`<h3>${esc(room.name)}</h3><form id="f"><div class="row">
+      <label>Nga<input type="date" name="a" value="${d}" required></label><label>Deri (përfshirë)<input type="date" name="b" value="${d}" required></label></div>
+      <div class="row" style="margin-top:10px"><label>Çmim<input name="rate" type="number" step="0.01" min="0" value="${c.dataset.rate}" style="width:100px"></label>
+      <label>Min. netë<input name="ms" type="number" min="1" value="${c.dataset.ms}" style="width:80px"></label>
+      <label style="flex-direction:row;align-items:center;gap:6px;color:var(--ink)"><input type="checkbox" name="closed" ${c.dataset.closed === 'true' ? 'checked' : ''}> Mbyllur (stop-sell)</label></div>
+      <div class="row" style="margin-top:14px"><button class="btn">Ruaj</button><button type="button" class="btn sec" onclick="closeModal()">Anulo</button></div></form>`);
+    $('#f').onsubmit = ev => { ev.preventDefault(); const f = new FormData(ev.target);
+      act(async () => { await api('PUT', `/room-types/${room.id}/calendar`, { date_from: f.get('a'), date_to: f.get('b'), rate: +f.get('rate'), min_stay: +f.get('ms'), closed: f.get('closed') === 'on' }); closeModal(); render(); }, 'U ruajt. Sinkronizimi me kanalet është në radhë.'); };
+  };
+}
+
+/* ---------- Rezervime ---------- */
+async function viewRes(v) {
+  const list = await api('GET', `/properties/${S.pid}/reservations`);
+  const rn = Object.fromEntries(S.rooms.map(r => [r.id, r.name])), cn = Object.fromEntries(S.channels.map(c => [c.id, c.name]));
+  v.innerHTML = `<div class="card"><h2>Rezervim i ri (direkt)</h2><form id="f" class="row">
+    <label>Dhoma<select name="room">${S.rooms.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label>
+    <label>Emri i mysafirit<input name="guest" required></label>
+    <label>Check-in<input type="date" name="a" value="${today()}" required></label>
+    <label>Check-out<input type="date" name="b" value="${addDays(today(), 1)}" required></label>
+    <button class="btn">Rezervo</button></form></div>
+    <div class="card"><h2>Rezervimet (${list.length})</h2>${list.length ? `<div class="scroll"><table><thead><tr><th>Mysafiri</th><th>Dhoma</th><th>Check-in</th><th>Check-out</th><th>Burimi</th><th>Çmimi</th><th>Statusi</th><th></th></tr></thead><tbody>
+    ${list.map(r => `<tr><td>${esc(r.guest_name)}</td><td>${esc(rn[r.room_type_id])}</td><td>${r.check_in}</td><td>${r.check_out}</td><td>${r.channel_id ? esc(cn[r.channel_id]) + ' <small style="color:var(--mute)">' + esc(r.external_ref) + '</small>' : 'Direkt'}</td><td>${r.total_price}</td>
+    <td>${r.status === 'cancelled' ? '<span class="tag">Anuluar</span>' : '<span class="tag ok">Konfirmuar</span>'} ${r.overbooked ? '<span class="tag bad">OVERBOOKING</span>' : ''}</td>
+    <td>${r.status === 'confirmed' ? `<button class="btn bad sm" data-c="${r.id}">Anulo</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Asnjë rezervim ende.</div>'}</div>`;
+  $('#f').onsubmit = e => { e.preventDefault(); const f = new FormData(e.target);
+    act(async () => { await api('POST', '/reservations', { room_type_id: +f.get('room'), guest_name: f.get('guest'), check_in: f.get('a'), check_out: f.get('b') }); render(); }, 'Rezervimi u bë'); };
+  v.onclick = e => { const id = e.target.dataset.c; if (id && confirm('Ta anuloj këtë rezervim?')) act(async () => { await api('POST', `/reservations/${id}/cancel`); render(); }, 'U anulua'); };
+}
+
+/* ---------- Dhomat ---------- */
+function viewRooms(v) {
+  v.innerHTML = `<div class="card"><h2>Lloj i ri dhome</h2><form id="f" class="row"><label>Emri<input name="name" required placeholder="Double Deluxe"></label>
+    <label>Njësi (sa dhoma)<input name="units" type="number" min="1" value="5" style="width:110px"></label><label>Çmimi bazë<input name="rate" type="number" min="0" step="0.01" value="80" style="width:110px"></label><button class="btn">Shto</button></form></div>
+    <div class="card"><h2>Llojet e dhomave</h2>${S.rooms.length ? `<table><thead><tr><th>Emri</th><th>Njësi</th><th>Çmimi bazë</th></tr></thead><tbody>${S.rooms.map(r => `<tr><td>${esc(r.name)}</td><td>${r.total_units}</td><td>${r.base_rate}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Asnjë dhomë ende.</div>'}</div>`;
+  $('#f').onsubmit = e => { e.preventDefault(); const f = new FormData(e.target);
+    act(async () => { await api('POST', `/properties/${S.pid}/room-types`, { name: f.get('name'), total_units: +f.get('units'), base_rate: +f.get('rate') }); await loadProp(); render(); }, 'Dhoma u shtua'); };
+}
+
+/* ---------- Kanalet ---------- */
+async function viewChan(v) {
+  const maps = Object.fromEntries(await Promise.all(S.channels.map(async c => [c.id, await api('GET', `/channels/${c.id}/mappings`)])));
+  const rn = Object.fromEntries(S.rooms.map(r => [r.id, r.name]));
+  const roomOpts = S.rooms.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
+  const chanOpts = S.channels.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  v.innerHTML = `<div class="card"><h2>Kanalet</h2>${S.channels.length ? `<div class="scroll"><table><thead><tr><th>Kanali</th><th>Kodi</th><th>Markup %</th><th>Dhomat e lidhura</th><th>Aktiv</th><th>Simulo dështim</th></tr></thead><tbody>
+    ${S.channels.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.code)}</td>
+    <td><input type="number" step="0.5" value="${c.markup_pct}" data-mk="${c.id}" style="width:80px"></td>
+    <td>${maps[c.id].map(m => `<span class="tag">${esc(rn[m.room_type_id])} → ${esc(m.external_room_id)}</span>`).join(' ') || '<span class="tag warn">asnjë</span>'}</td>
+    <td><input type="checkbox" data-act="${c.id}" ${c.active ? 'checked' : ''}></td><td><input type="checkbox" data-fail="${c.id}" ${c.simulate_failure ? 'checked' : ''}></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Asnjë kanal ende.</div>'}</div>
+    <div class="card"><h2>Kanal i ri</h2><form id="fc" class="row"><label>Kodi<select name="code"><option>booking</option><option>expedia</option><option>airbnb</option><option>agoda</option><option>tjetër</option></select></label>
+    <label>Emri<input name="name" required placeholder="Booking.com"></label><label>Markup %<input name="mk" type="number" step="0.5" value="0" style="width:90px"></label><button class="btn">Shto kanal</button></form></div>
+    ${S.channels.length && S.rooms.length ? `<div class="card"><h2>Lidh dhomën me kanalin</h2><form id="fm" class="row"><label>Kanali<select name="c">${chanOpts}</select></label><label>Dhoma jonë<select name="r">${roomOpts}</select></label>
+    <label>ID e dhomës te kanali<input name="x" required placeholder="p.sh. 12345"></label><button class="btn">Lidh</button></form></div>
+    <div class="card"><h2>Simulo rezervim që vjen nga kanali</h2><p style="color:var(--mute);margin-top:0">Provë: si do të sillej sistemi kur Booking/Expedia dërgon një rezervim. Përdor të njëjtën pikë hyrjeje si kanalet e vërteta.</p>
+    <form id="fw" class="row"><label>Kanali<select name="c">${chanOpts}</select></label><label>ID e dhomës te kanali<input name="x" required></label><label>Referenca<input name="ref" value="TEST-${Math.floor(Math.random() * 9000 + 1000)}" required></label>
+    <label>Mysafiri<input name="g" value="Mysafir test" required></label><label>Check-in<input type="date" name="a" value="${today()}" required></label><label>Check-out<input type="date" name="b" value="${addDays(today(), 1)}" required></label><button class="btn sec">Dërgo</button></form></div>` : ''}`;
+  v.onchange = e => { const t = e.target;
+    if (t.dataset.mk) act(async () => { await api('PATCH', `/channels/${t.dataset.mk}`, { markup_pct: +t.value }); await loadProp(); }, 'Markup u ruajt');
+    if (t.dataset.act) act(async () => { await api('PATCH', `/channels/${t.dataset.act}`, { active: t.checked }); await loadProp(); }, t.checked ? 'Kanali u aktivizua' : 'Kanali u çaktivizua');
+    if (t.dataset.fail) act(async () => { await api('PATCH', `/channels/${t.dataset.fail}`, { simulate_failure: t.checked }); await loadProp(); }); };
+  const on = (id, fn) => { const f = $(id); if (f) f.onsubmit = e => { e.preventDefault(); fn(new FormData(e.target)); }; };
+  on('#fc', f => act(async () => { await api('POST', `/properties/${S.pid}/channels`, { code: f.get('code'), name: f.get('name'), markup_pct: +f.get('mk') }); await loadProp(); render(); }, 'Kanali u shtua'));
+  on('#fm', f => act(async () => { await api('POST', `/channels/${f.get('c')}/mappings`, { room_type_id: +f.get('r'), external_room_id: f.get('x') }); render(); }, 'U lidh. Sinkronizimi fillestar është në radhë.'));
+  on('#fw', f => act(async () => { const r = await api('POST', `/channels/${f.get('c')}/webhook`, { external_ref: f.get('ref'), external_room_id: f.get('x'), guest_name: f.get('g'), check_in: f.get('a'), check_out: f.get('b') });
+    toast(r.overbooked ? '⚠ Rezervimi u pranua por është OVERBOOKING' : 'Rezervimi u pranua', r.overbooked); }));
+}
+
+/* ---------- Sinkronizim ---------- */
+async function viewSync(v) {
+  const jobs = await api('GET', '/sync/jobs');
+  const cls = { done: 'ok', failed: 'bad', pending: 'warn' }, lbl = { done: 'U dërgua', failed: 'Dështoi', pending: 'Në pritje' };
+  v.innerHTML = `<div class="card"><div class="row"><h2 style="margin:0;flex:1">Radha e sinkronizimit me kanalet</h2><button class="btn" id="run">Sinkronizo tani</button><button class="btn sec" id="rf">Rifresko</button></div>
+    <p style="color:var(--mute)">Çdo ndryshim (rezervim, anulim, çmim, stop-sell) dërgohet automatikisht te kanalet çdo 5 sekonda. Këtu shihet statusi.</p>
+    ${jobs.length ? `<div class="scroll"><table><thead><tr><th>#</th><th>Intervali</th><th>Statusi</th><th>Përpjekje</th><th>Gabimi</th><th></th></tr></thead><tbody>
+    ${jobs.map(j => `<tr><td>${j.id}</td><td>${j.date_from} → ${j.date_to}</td><td><span class="tag ${cls[j.status]}">${lbl[j.status] || j.status}</span></td><td>${j.attempts}</td><td>${esc(j.last_error || '')}</td>
+    <td>${j.status === 'failed' ? `<button class="btn sec sm" data-r="${j.id}">Riprovo</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Asnjë punë sinkronizimi ende.</div>'}</div>`;
+  $('#run').onclick = () => act(async () => { const s = await api('POST', '/sync/run'); toast(`U dërguan ${s.done}, dështuan ${s.failed}, për riprovim ${s.retry}`); render(); });
+  $('#rf').onclick = render;
+  v.onclick = e => { const id = e.target.dataset.r; if (id) act(async () => { await api('POST', `/sync/jobs/${id}/retry`); render(); }, 'U vu përsëri në radhë'); };
+}
+
+boot();
+</script>
+</body>
+</html>

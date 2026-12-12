@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: channel-manager
+    runtime: docker
+    plan: free
+    healthCheckPath: /docs
+    envVars:
+      - key: CM_DATABASE_URL   # ngjite nga Neon/Supabase (Postgres falas)
+        sync: false
+      - key: CM_API_KEY
+        generateValue: true

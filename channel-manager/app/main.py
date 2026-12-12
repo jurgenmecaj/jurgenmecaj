@@ -2,10 +2,12 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
-from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+import secrets
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Security
+from fastapi.responses import RedirectResponse
+from fastapi.security import APIKeyHeader
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -39,7 +41,18 @@ async def lifespan(app: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="Channel Manager", lifespan=lifespan)
+API_KEY = os.getenv("CM_API_KEY")  # nëse vendoset, çdo endpoint kërkon header X-API-Key
+_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def require_key(request: Request, key: str | None = Security(_key_header)):
+    if request.url.path == "/":
+        return
+    if API_KEY and not (key and secrets.compare_digest(key, API_KEY)):
+        raise HTTPException(401, "X-API-Key i pavlefshëm")
+
+
+app = FastAPI(title="Channel Manager", lifespan=lifespan, dependencies=[Depends(require_key)])
 
 
 def _get(db: Session, model, id_: int):
@@ -50,8 +63,8 @@ def _get(db: Session, model, id_: int):
 
 
 @app.get("/", include_in_schema=False)
-def dashboard():
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
+def home():
+    return RedirectResponse("/docs")
 
 
 # ---- Hotelet, dhomat, kanalet ----
